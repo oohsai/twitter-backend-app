@@ -1,6 +1,6 @@
 {
   "name": "twitter-backend",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Simplified Twitter REST API with passwordless email login",
   "main": "dist/index.js",
   "scripts": {
