@@ -1,120 +1,123 @@
 import { PrismaClient } from "@prisma/client";
-import { Router } from "express";
+import { createHmac, randomInt } from "crypto";
+import { RequestHandler, Router } from "express";
 import jwt from "jsonwebtoken";
-import { sendEmailToken } from "../services/emailService";
-
-const authRouter = Router();
-const prisma = new PrismaClient();
-const JWT_SECRET = "secretcode";
+import { handle, HttpError } from "../http";
+import { rateLimit } from "../rateLimit";
+import { SendEmailToken } from "../services/emailService";
+import { email as parseEmail, text } from "../validation";
 
 const API_TOKEN_EXPIRATION_HOURS = 12;
 const EMAIL_TOKEN_EXPIRATION_MINUTES = 10;
-//endpoints
+const WINDOW_MS = EMAIL_TOKEN_EXPIRATION_MINUTES * 60 * 1000;
 
-//generate a random 8 digit number as the email token
-function generateEmailToken(): string {
-  return Math.floor(10000000 + Math.random() * 90000000).toString();
+interface AuthDeps {
+  prisma: PrismaClient;
+  jwtSecret: string;
+  sendEmailToken: SendEmailToken;
+  authenticate: RequestHandler;
 }
 
-function generateAuthToken(tokenId: number): string {
-  const jwtPayload = { tokenId };
+export default function authRoutes({
+  prisma,
+  jwtSecret,
+  sendEmailToken,
+  authenticate,
+}: AuthDeps) {
+  const router = Router();
 
-  return jwt.sign(jwtPayload, JWT_SECRET, {
-    algorithm: "HS256",
-    noTimestamp: true,
-  });
-}
-//Create a user, if it doesnt exist
-//generate teh emailToken and send it to their mail
-authRouter.post("/login", async (req, res) => {
-  const { email } = req.body;
-  //generate the token
-  const emailToken = generateEmailToken();
-  const expiration = new Date(
-    new Date().getTime() + EMAIL_TOKEN_EXPIRATION_MINUTES * 60 * 1000
-  );
-  try {
-    const createdToken = await prisma.token.create({
-      data: {
-        type: "EMAIL",
-        emailToken,
-        expiration,
-        user: {
-          connectOrCreate: {
-            where: {
-              email, //if user already exists
-            },
-            create: {
-              email, //if user doesn't exists
-            },
+  // The database holds only this hash, so a database leak does not leak codes.
+  const hashCode = (email: string, code: string) =>
+    createHmac("sha256", jwtSecret).update(`${email}:${code}`).digest("hex");
+
+  const perIp = rateLimit(30, WINDOW_MS, (req) => req.ip ?? "");
+  const perEmail = () =>
+    rateLimit(5, WINDOW_MS, (req) =>
+      String(req.body?.email).trim().toLowerCase()
+    );
+
+  router.post(
+    "/login",
+    perIp,
+    perEmail(),
+    handle(async (req, res) => {
+      const email = parseEmail(req.body?.email);
+      const code = randomInt(10000000, 100000000).toString();
+
+      await prisma.token.updateMany({
+        where: { type: "EMAIL", user: { email } },
+        data: { valid: false },
+      });
+      await prisma.token.create({
+        data: {
+          type: "EMAIL",
+          emailToken: hashCode(email, code),
+          expiration: new Date(Date.now() + WINDOW_MS),
+          user: {
+            connectOrCreate: { where: { email }, create: { email } },
           },
         },
-      },
-    });
-    console.log(createdToken);
-    //send emailToken to email
-    await sendEmailToken(email, emailToken);
-    res.sendStatus(200);
-  } catch (error) {
-    console.log(error);
-    res.sendStatus(400).json({ error: "Something Bad Happened" });
-  }
-});
-
-//Validate the emailToken
-//Generate a long-lived JWT token
-authRouter.post("/authenticate", async (req, res) => {
-  const { email, emailToken } = req.body;
-  console.log(email, emailToken);
-
-  const dbEmailToken = await prisma.token.findUnique({
-    where: {
-      emailToken,
-    },
-    include: {
-      user: true,
-    },
-  });
-  if (!dbEmailToken || !dbEmailToken.valid) {
-    return res.sendStatus(401);
-  }
-
-  if (dbEmailToken.expiration < new Date()) {
-    return res.status(401).json("Token Expired");
-  }
-
-  if (dbEmailToken?.user?.email !== email) {
-    return res.sendStatus(401);
-  }
-
-  //All check for user is done
-  // Now generate API token as user is legit
-  const expiration = new Date(
-    new Date().getTime() + API_TOKEN_EXPIRATION_HOURS * 60 * 60 * 1000
+      });
+      await sendEmailToken(email, code);
+      res.sendStatus(200);
+    })
   );
-  const apiToken = await prisma.token.create({
-    data: {
-      type: "API",
-      expiration,
-      user: {
-        connect: {
-          email,
-        },
-      },
-    },
-  });
 
-  //Invalidate the emailToken
-  await prisma.token.update({
-    where: {
-      id: dbEmailToken.id,
-    },
-    data: { valid: false },
-  });
+  router.post(
+    "/authenticate",
+    perIp,
+    perEmail(),
+    handle(async (req, res) => {
+      const email = parseEmail(req.body?.email);
+      const code = text(req.body?.emailToken, "emailToken", 8);
 
-  //generate the JWT Token1
-  const authToken = generateAuthToken(apiToken.id);
-  res.json({ authToken });
-});
+      const apiToken = await prisma.$transaction(async (tx) => {
+        // One conditional update, so two requests cannot use the same code.
+        const used = await tx.token.updateMany({
+          where: {
+            type: "EMAIL",
+            emailToken: hashCode(email, code),
+            valid: true,
+            expiration: { gt: new Date() },
+          },
+          data: { valid: false },
+        });
+        if (used.count !== 1) throw new HttpError(401, "Invalid or expired code");
 
-export default authRouter;
+        const user = await tx.user.update({
+          where: { email },
+          data: { isVerified: true },
+        });
+        return tx.token.create({
+          data: {
+            type: "API",
+            userId: user.id,
+            expiration: new Date(
+              Date.now() + API_TOKEN_EXPIRATION_HOURS * 60 * 60 * 1000
+            ),
+          },
+        });
+      });
+
+      const authToken = jwt.sign({ tokenId: apiToken.id }, jwtSecret, {
+        algorithm: "HS256",
+        expiresIn: `${API_TOKEN_EXPIRATION_HOURS}h`,
+      });
+      res.json({ authToken });
+    })
+  );
+
+  router.post(
+    "/logout",
+    authenticate,
+    handle(async (req, res) => {
+      await prisma.token.update({
+        where: { id: req.tokenId },
+        data: { valid: false },
+      });
+      res.sendStatus(204);
+    })
+  );
+
+  return router;
+}

@@ -1,19 +1,26 @@
-import express from "express";
-import userRoutes from "./routes/userRoutes";
-import tweetRoutes from "./routes/tweetRoutes";
-import authRoutes from "./routes/authRoutes";
-import { authenticateToken } from "./midllewares/authMiddlewares";
+import { config } from "./config";
+import { createApp } from "./app";
+import { prisma } from "./db";
+import { sesSender } from "./services/emailService";
 
-const app = express();
-app.use(express.json());
-app.use("/user", authenticateToken, userRoutes);
-app.use("/tweet", authenticateToken, tweetRoutes);
-app.use("/auth", authRoutes);
-
-app.get("/", (req, res) => {
-  res.send("Hello from the server");
+const app = createApp({
+  prisma,
+  jwtSecret: config.jwtSecret,
+  trustProxy: config.trustProxy,
+  sendEmailToken: sesSender(config.emailFrom),
 });
 
-app.listen(3000, () => {
-  console.log("Server ready");
+const server = app.listen(config.port, () => {
+  console.log(`Server ready on port ${config.port}`);
 });
+
+function shutdown() {
+  server.close(async () => {
+    await prisma.$disconnect();
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(1), 10000).unref();
+}
+
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

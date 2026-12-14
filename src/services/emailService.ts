@@ -1,40 +1,25 @@
-import { SES, SESClient, SendEmailCommand } from "@aws-sdk/client-ses";
-require("dotenv").config();
+import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";
 
 const ses = new SESClient({});
 
-function createSendEmailCommand(
-  toAddress: string,
-  fromAddress: string,
-  message: string
-) {
-  return new SendEmailCommand({
-    Destination: {
-      ToAddresses: [toAddress],
-    },
-    Source: fromAddress,
-    Message: {
-      Subject: {
-        Charset: "UTF-8",
-        Data: "Your OTP",
-      },
-      Body: {
-        Text: {
-          Charset: "UTF-8",
-          Data: message,
-        },
-      },
-    },
-  });
-}
+export type SendEmailToken = (email: string, token: string) => Promise<void>;
 
-export async function sendEmailToken(email: string, token: string) {
-  const message = "Your OTP is";
-  const command = createSendEmailCommand(email, "s72454726@gmail.com", message);
-  try {
-    return await ses.send(command);
-  } catch (error) {
-    console.log("Error in Sending the mail");
-    return error;
-  }
+export function sesSender(from: string): SendEmailToken {
+  return async (email, token) => {
+    await ses.send(
+      new SendEmailCommand({
+        Destination: { ToAddresses: [email] },
+        Source: from,
+        Message: {
+          Subject: { Charset: "UTF-8", Data: "Your OTP" },
+          Body: {
+            Text: {
+              Charset: "UTF-8",
+              Data: `Your OTP is ${token}. It expires in 10 minutes.`,
+            },
+          },
+        },
+      })
+    );
+  };
 }
