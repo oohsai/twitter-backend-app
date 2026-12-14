@@ -1,6 +1,22 @@
 # Twitter Backend
 
+[![CI](https://github.com/oohsai/twitter-backend-app/actions/workflows/ci.yml/badge.svg)](https://github.com/oohsai/twitter-backend-app/actions/workflows/ci.yml)
+
 A REST API for a simplified version of Twitter. It uses Node.js, TypeScript, Express, Prisma, PostgreSQL and Amazon SES. Login is passwordless: the API sends a one-time code by email.
+
+## Highlights
+
+- Passwordless login with single-use codes. The database stores only a hash of each code.
+- Revocable API tokens.
+- Owner-only changes, input validation and rate limits.
+- Integration tests against PostgreSQL, CI and a Docker image.
+
+```mermaid
+flowchart LR
+  Client --> API[Express API]
+  API --> DB[(PostgreSQL)]
+  API --> SES[Amazon SES]
+```
 
 ## Requirements
 
@@ -61,3 +77,7 @@ Do not put quotation marks around the values in a file that you give to `--env-f
 
 - Put the app behind a proxy that terminates TLS. Set `TRUST_PROXY`.
 - The rate limits are in memory. Use a shared store before you run more than one instance.
+
+## License
+
+[ISC](LICENSE)
