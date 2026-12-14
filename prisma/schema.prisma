@@ -34,12 +34,9 @@ model Token {
   expiration DateTime
   userId Int
   user User @relation(fields: [userId], references: [id])
-}
 
-// enum TokenType{
-//   EMAIL
-//   API
-// } enum not allowed in SQLite
+  @@index([userId])
+}
 
 model Tweet {
   id Int @id @default(autoincrement())
@@ -50,6 +47,8 @@ model Tweet {
   impressions Int @default(0)
   userId Int
   user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
 }
 
 //This is a One-to-many relation as User can do many tweets and one tweet is unique for user

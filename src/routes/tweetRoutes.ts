@@ -1,85 +1,89 @@
-import { Router } from "express";
 import { PrismaClient } from "@prisma/client";
-import jwt from "jsonwebtoken";
+import { Router } from "express";
+import { handle, HttpError } from "../http";
+import { optional, page, parseId, text, url } from "../validation";
 
-const tweetRouter = Router();
-const prisma = new PrismaClient();
-const JWT_SECRET = process.env.JWT_SECRET || "secretcode";
+const author = { select: { id: true, name: true, username: true, image: true } };
+const MAX_TWEET = 280;
 
-//tweet crud
-//create a user
-tweetRouter.post("/", async (req, res) => {
-  const { content, image } = req.body;
-  //@ts-ignore
-  const user = req.user;
-  try {
-    const createTweet = await prisma.tweet.create({
-      data: {
-        content,
-        image,
-        userId: user.id,
-      },
-      include: { user: true },
-    });
-    res.json(createTweet);
-    //TODO send emailToken to email
-  } catch (error) {
-    res.status(400).json({ error: "Username and email should be unique" });
+export default function tweetRoutes(prisma: PrismaClient) {
+  const router = Router();
+
+  async function assertOwner(id: number, userId: number) {
+    const tweet = await prisma.tweet.findUnique({ where: { id } });
+    if (!tweet) throw new HttpError(404, "Tweet not found");
+    if (tweet.userId !== userId) throw new HttpError(403, "Forbidden");
   }
-});
 
-//get all tweets
-tweetRouter.get("/", async (req, res) => {
-  const allTweets = await prisma.tweet.findMany({
-    include: { user: { select: { id: true, name: true, image: true } } },
-  });
-  res.json(allTweets);
-});
+  router.post(
+    "/",
+    handle(async (req, res) => {
+      const tweet = await prisma.tweet.create({
+        data: {
+          content: text(req.body?.content, "content", MAX_TWEET),
+          image: optional(req.body?.image, (v) => url(v, "image")),
+          userId: req.user!.id,
+        },
+        include: { user: author },
+      });
+      res.status(201).json(tweet);
+    })
+  );
 
-//get one tweet
-tweetRouter.get("/:id", async (req, res) => {
-  const { id } = req.params;
-  try {
-    const tweetId = await prisma.tweet.findUnique({
-      where: {
-        id: Number(id),
-      },
-      include: {
-        user: true,
-      },
-    });
-    if (!tweetId) {
-      return res.status(400).json("Tweet Not found");
-    }
-    res.json(tweetId);
-  } catch (error) {
-    res.status(400).json({ error: "fetch failed" });
-  }
-});
+  router.get(
+    "/",
+    handle(async (req, res) => {
+      res.json(
+        await prisma.tweet.findMany({
+          ...page(req.query),
+          include: { user: author },
+        })
+      );
+    })
+  );
 
-//update tweet
-tweetRouter.put("/:id", async (req, res) => {
-  const { id } = req.params;
-  const { content, image } = req.body;
-  const updateTweet = await prisma.tweet.update({
-    where: {
-      id: Number(id),
-    },
-    data: {
-      content,
-      image,
-    },
-  });
-  res.json("Updated the tweet");
-});
+  router.get(
+    "/:id",
+    handle(async (req, res) => {
+      const tweet = await prisma.tweet.findUnique({
+        where: { id: parseId(req.params.id) },
+        include: { user: author },
+      });
+      if (!tweet) throw new HttpError(404, "Tweet not found");
+      res.json(tweet);
+    })
+  );
 
-//delete tweet
-tweetRouter.delete("/:id", async (req, res) => {
-  const { id } = req.params;
-  const deleteTweet = await prisma.tweet.delete({
-    where: { id: Number(id) },
-  });
-  res.sendStatus(200).json("Deleted the Tweet");
-});
+  router.put(
+    "/:id",
+    handle(async (req, res) => {
+      const id = parseId(req.params.id);
+      await assertOwner(id, req.user!.id);
+      const { content, image } = req.body ?? {};
+      const tweet = await prisma.tweet.update({
+        where: { id },
+        data: {
+          content:
+            content === undefined
+              ? undefined
+              : text(content, "content", MAX_TWEET),
+          image: optional(image, (v) => url(v, "image")),
+        },
+        include: { user: author },
+      });
+      res.json(tweet);
+    })
+  );
 
-export default tweetRouter;
+  router.delete(
+    "/:id",
+    handle(async (req, res) => {
+      const id = parseId(req.params.id);
+      await assertOwner(id, req.user!.id);
+      await prisma.tweet.delete({ where: { id } });
+      res.sendStatus(204);
+    })
+  );
+
+  return router;
+}
